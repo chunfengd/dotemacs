@@ -1,4 +1,37 @@
+;;; init.el --- Emacs configuration -*- lexical-binding: t; -*-
+
 ;; define =my/path=
+
+;; Native compilation on macOS 26/27: the libgccjit bundled with this
+;; Emacs build (GCC 14, built on darwin23) computes a default
+;; -mmacosx-version-min=18.0, a macOS version that never existed
+;; (Apple skipped 16-25 when switching to year-based numbering), and
+;; Apple clang rejects it. Without this override every async native
+;; compilation fails ("error invoking gcc driver", leaving 0-byte
+;; .eln.tmp files in the eln-cache) and is retried on every startup.
+;; The bundled default "-Wl,-w" is preserved. This must be set before
+;; any package is loaded: the value is forwarded to the async-compile
+;; subprocesses. Setting MACOSX_DEPLOYMENT_TARGET inside Emacs does
+;; not work (libgccjit reads it at startup); setting it in the
+;; environment Emacs is launched with does.
+(when (and (fboundp 'native-comp-available-p) (native-comp-available-p))
+  (require 'comp)
+  (setq native-comp-driver-options
+        '("-Wl,-w" "-mmacosx-version-min=26.0")))
+
+;; Quelpa builds package tarballs with the system BSD tar, which on
+;; macOS adds AppleDouble "._*" entries for files carrying xattrs
+;; (here: com.apple.provenance on git checkouts). Emacs 32's
+;; `package-tar-file-info' takes the tar's first entry to be the
+;; package directory, so a leading "._<pkg>" entry makes it look for
+;; "._<pkg>/._<pkg>-pkg.el", fail with (wrong-type-argument arrayp
+;; nil) in tar-mode, and abort init with "Wrong type argument:
+;; package-desc, nil" while installing embark/consult. Setting
+;; COPYFILE_DISABLE stops BSD tar from emitting AppleDouble entries;
+;; unlike the libgccjit deployment target above, this takes effect
+;; via `setenv' here because quelpa runs tar as a child process of
+;; this Emacs. It must be set before any :quelpa package is built.
+(setenv "COPYFILE_DISABLE" "1")
 
 (defvar my/dotemacs-home (file-name-directory load-file-name))
 
@@ -90,7 +123,7 @@
 ;; it has to run after load-theme or the theme overrides it.
 (global-hl-line-mode t)
 
-(setq default-fill-column 70)
+(setq-default fill-column 70)
 
 ;; display the current column in the mode line
 (setq column-number-mode t)
@@ -110,7 +143,7 @@
   (add-to-list 'default-frame-alist '(top . 100)))
 
 (setq-default indent-tabs-mode nil)
-(setq default-tab-width 8)
+(setq-default tab-width 8)
 ;; disable sentence end double space
 (setq sentence-end-double-space nil)
 
@@ -410,7 +443,7 @@
 
 ;; default major mode
 
-(setq default-major-mode 'text-mode)
+(setq-default major-mode 'text-mode)
 
 ;; electric pair
 
@@ -481,9 +514,10 @@
   ;; (the NS port already uses the inactive base unfocused) and buggy
   ;; (global cookie vs buffer-local remap leaves stuck dark modelines).
   (advice-add 'doom-modeline-focus :override #'ignore)
-  (advice-add 'doom-modeline-unfocus :override #'ignore)
-  (remove-hook 'focus-in-hook #'doom-modeline-focus)
-  (remove-hook 'focus-out-hook #'doom-modeline-unfocus))
+  (advice-add 'doom-modeline-unfocus :override #'ignore))
+  ;; NOTE: no remove-hook for focus-in/out-hook here: those hooks are
+  ;; obsolete (use after-focus-change-function) and the overrides
+  ;; above already make both functions no-ops.
 
 ;; doom-theme
 
@@ -985,6 +1019,9 @@ Not exactly but it's easier to remember"
 (add-hook 'org-mode-hook 'my/org-mode-keys)
 
 ;; Set up category table. Use =M-x describe-categories= to view existing categories.
+
+(defvar my/org-category-table (copy-category-table)
+  "Category table used by `my/setup-org-category-table'.")
 
 (defun my/setup-org-category-table ()
   "enable word wrap at - and /"
@@ -1549,6 +1586,9 @@ c and C++ blocks since they all go through `org-babel-C-execute'."
 
 ;; =my/org-babel-execute:C++=
 
+;; Defined in ob-C.el, loaded only when a C/C++ block executes; the
+;; compiler cannot see it at init-compile time.
+(declare-function org-babel-C-expand-C++ "ob-C" (body params))
 (defun my/org-babel-execute:C++ (body params)
   (let* ((image "chunfengd/cppdev")
          (host-dirname "orgtmp")
@@ -1620,6 +1660,19 @@ c and C++ blocks since they all go through `org-babel-C-execute'."
 ;; override org-babel-execute:C++
 
 (defvar my/original-org-babel-execute:C++ nil "the real function")
+;; `my/original-org-babel-execute:C++' is set with `fset' below, so the
+;; compiler cannot see it as a function; declare it to silence the
+;; "not known to be defined" warning.
+(declare-function my/original-org-babel-execute:C++ nil (body params))
+;; Capture the real `org-babel-execute:C++' now, before anything
+;; rebinds it (e.g. ~/.emacs fsets it to the Docker variant). If Org
+;; is not loaded yet, capture its autoload object: calling it loads
+;; ob-C and runs the real function.
+(unless (fboundp 'my/original-org-babel-execute:C++)
+  (unless (fboundp 'org-babel-execute:C++)
+    (autoload 'org-babel-execute:C++ "ob-C" nil t))
+  (fset 'my/original-org-babel-execute:C++
+        (symbol-function 'org-babel-execute:C++)))
 (defun my/org-babel-execute:C++-wrapper (body params)
   (let* ((docker (assq :docker params))
         (docker (and docker (not (string= (cdr docker) "no")))))
@@ -1628,10 +1681,9 @@ c and C++ blocks since they all go through `org-babel-C-execute'."
       (my/original-org-babel-execute:C++ body params))))
 (add-hook 'org-mode-hook
           (lambda ()
-            (unless (fboundp 'my/original-org-babel-execute:C++)
+            (unless (eq (symbol-function 'org-babel-execute:C++)
+                        'my/org-babel-execute:C++-wrapper)
               (message "rebind org-babel-execute:C++")
-              (fset 'my/original-org-babel-execute:C++
-                    (symbol-function 'org-babel-execute:C++))
               (fset 'org-babel-execute:C++
                     'my/org-babel-execute:C++-wrapper))))
 
@@ -1944,26 +1996,27 @@ c and C++ blocks since they all go through `org-babel-C-execute'."
 ;; node-modules-path-setup
 ;; From: https://github.com/codesuki/add-node-modules-path
 
-(defun my/node-modules-path-setup ()
-  (defvar add-node-modules-path-debug nil
-    "Enable verbose output when non nil.")
+(defvar add-node-modules-path-debug nil
+  "Enable verbose output when non nil.")
 
-  (defun add-node-modules-path ()
-    "Search the current buffer's parent directories for `node_modules/.bin`.
+(defun add-node-modules-path ()
+  "Search the current buffer's parent directories for `node_modules/.bin`.
 If it's found, then add it to the `exec-path'."
-    (let* ((root (locate-dominating-file
-                  (or (buffer-file-name) default-directory)
-                  "node_modules"))
-           (path (and root
-                      (expand-file-name "node_modules/.bin/" root))))
-      (if root
-          (progn
-            (make-local-variable 'exec-path)
-            (add-to-list 'exec-path path)
-            (when add-node-modules-path-debug
-              (message (concat "added " path  " to exec-path"))))
-        (when add-node-modules-path-debug
-          (message (concat "node_modules not found in " root))))))
+  (let* ((root (locate-dominating-file
+                (or (buffer-file-name) default-directory)
+                "node_modules"))
+         (path (and root
+                    (expand-file-name "node_modules/.bin/" root))))
+    (if root
+        (progn
+          (make-local-variable 'exec-path)
+          (add-to-list 'exec-path path)
+          (when add-node-modules-path-debug
+            (message (concat "added " path  " to exec-path"))))
+      (when add-node-modules-path-debug
+        (message (concat "node_modules not found in " root))))))
+
+(defun my/node-modules-path-setup ()
   (eval-after-load 'js-mode
     '(add-hook 'js-mode-hook #'add-node-modules-path))
   (eval-after-load 'js2-mode
