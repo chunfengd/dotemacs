@@ -1562,27 +1562,61 @@ block/table (resolved the same way `ob-shell' resolves :stdin)."
              (error stdin))
            "")))))
 
-(defun my/org-babel-C-execute-with-stdin (orig-fun body params)
-  "Advice around `org-babel-C-execute' adding :stdin support.
-Feeds the :stdin value to the compiled binary's stdin. Covers C,
-c and C++ blocks since they all go through `org-babel-C-execute'."
-  (let ((input (my/org-babel-C-stdin-input params)))
-    (if (not input)
+(defun my/org-babel-C-timeout-seconds (params)
+  "Resolve the :timeout header arg in PARAMS to positive integer seconds.
+Return nil when :timeout is not given."
+  (let ((value (cdr (assq :timeout params))))
+    (when value
+      (let ((seconds (cond ((integerp value) value)
+                           ((and (stringp value)
+                                 (string-match-p "\\`[0-9]+\\'" value))
+                            (string-to-number value)))))
+        (unless (and seconds (> seconds 0))
+          (user-error ":timeout must be a positive integer number of seconds; got %S"
+                      value))
+        seconds))))
+
+(defun my/org-babel-C-timeout-program ()
+  "Return the GNU timeout program to use, or signal an error with install hint."
+  (or (executable-find "timeout")
+      (executable-find "gtimeout")
+      (user-error
+       "C/C++ :timeout requires GNU timeout, which was not found. Install it with: %s"
+       (pcase system-type
+         ('darwin "brew install coreutils (provides gtimeout)")
+         (_ "apt-get install coreutils (or your system's coreutils package)")))))
+
+(defun my/org-babel-C-execute-advice (orig-fun body params)
+  "Advice around `org-babel-C-execute' adding :stdin and :timeout support.
+Covers C, c and C++ blocks since they all go through
+`org-babel-C-execute'."
+  (let ((input (my/org-babel-C-stdin-input params))
+        (seconds (my/org-babel-C-timeout-seconds params)))
+    (if (not (or input seconds))
         (funcall orig-fun body params)
-      (let ((orig-eval (symbol-function 'org-babel-eval)))
+      (let ((program (and seconds (my/org-babel-C-timeout-program)))
+            (orig-eval (symbol-function 'org-babel-eval)))
         (cl-letf (((symbol-function 'org-babel-eval)
                    (lambda (cmd query)
-                     ;; ob-C passes "" as stdin for both the compile
-                     ;; and the run step; gcc ignores piped stdin when
-                     ;; compiling from files, so feeding input to both
-                     ;; is harmless.
-                     (funcall orig-eval cmd
-                              (if (and (stringp query) (string= query ""))
+                     (funcall orig-eval
+                              (if program
+                                  (format "%s -k 1 %d %s"
+                                          (shell-quote-argument program)
+                                          seconds
+                                          cmd)
+                                cmd)
+                              ;; ob-C passes "" as stdin for both the
+                              ;; compile and the run step; gcc ignores
+                              ;; piped stdin when compiling from files,
+                              ;; so feeding input to both is harmless.
+                              (if (and input
+                                       (stringp query)
+                                       (string= query ""))
                                   input
                                 query)))))
           (funcall orig-fun body params))))))
 
-(advice-add 'org-babel-C-execute :around #'my/org-babel-C-execute-with-stdin)
+(advice-add 'org-babel-C-execute :around #'my/org-babel-C-execute-advice)
 
 ;; =my/org-babel-execute:C++=
 
