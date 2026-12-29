@@ -1707,12 +1707,68 @@ Covers C, c and C++ blocks since they all go through
     (autoload 'org-babel-execute:C++ "ob-C" nil t))
   (fset 'my/original-org-babel-execute:C++
         (symbol-function 'org-babel-execute:C++)))
+(defun my/org-babel-C-bin-file (params)
+  "Return the absolute path given by the :bin header arg in PARAMS.
+Return nil when :bin is absent or empty."
+  (let ((bin (cdr (assq :bin params))))
+    (when (and (stringp bin) (not (string= bin "")))
+      (expand-file-name bin))))
+
+(defun my/org-babel-C-compile-only-p (params)
+  "Return non-nil when PARAMS requests compilation without execution."
+  (let ((value (cdr (assq :compile-only params))))
+    (and value
+         (not (member (downcase (format "%s" value))
+                      '("no" "nil" "false" "0"))))))
+
+(defun my/org-babel-execute:C++-local (body params)
+  "Execute C++ BODY locally, honoring :bin and :compile-only.
+Without :bin, compile-only mode writes a.out in the current directory."
+  (let* ((bin (my/org-babel-C-bin-file params))
+         (compile-only (my/org-babel-C-compile-only-p params))
+         (bin (or bin (and compile-only (expand-file-name "a.out"))))
+         (call-count 0)
+         (orig-temp-file (symbol-function 'org-babel-temp-file))
+         (orig-eval (symbol-function 'org-babel-eval)))
+    (make-directory (file-name-directory bin) t)
+    (when (file-exists-p bin)
+      (delete-file bin))
+    (cl-letf (((symbol-function 'org-babel-temp-file)
+               (lambda (prefix &optional suffix)
+                 (if (equal prefix "C-bin-")
+                     bin
+                   (funcall orig-temp-file prefix suffix))))
+              ((symbol-function 'org-babel-eval)
+               (lambda (command query)
+                 (setq call-count (1+ call-count))
+                 (if (and compile-only (> call-count 1))
+                     (when (file-exists-p bin)
+                       (format "Compiled to %s" bin))
+                   (funcall orig-eval command query)))))
+      (my/original-org-babel-execute:C++ body params))))
+
+(defun my/org-babel-compile-C++ ()
+  "Compile the C++ source block at point without executing it.
+The binary goes to the block's :bin header argument, or to a.out in
+the current directory when :bin is not given."
+  (interactive)
+  (let ((info (org-babel-get-src-block-info)))
+    (unless info
+      (user-error "Not in a source block"))
+    (unless (member (downcase (nth 0 info)) '("c++" "cpp"))
+      (user-error "Not a C++ source block"))
+    (org-babel-execute-src-block t info '((:compile-only . "yes")))))
+
 (defun my/org-babel-execute:C++-wrapper (body params)
   (let* ((docker (assq :docker params))
-        (docker (and docker (not (string= (cdr docker) "no")))))
-    (if docker
-        (my/org-babel-execute:C++ body params)
-      (my/original-org-babel-execute:C++ body params))))
+         (docker (and docker (not (string= (cdr docker) "no"))))
+         (bin (my/org-babel-C-bin-file params))
+         (compile-only (my/org-babel-C-compile-only-p params)))
+    (cond
+     (docker (my/org-babel-execute:C++ body params))
+     ((or bin compile-only)
+      (my/org-babel-execute:C++-local body params))
+     (t (my/original-org-babel-execute:C++ body params)))))
 (add-hook 'org-mode-hook
           (lambda ()
             (unless (eq (symbol-function 'org-babel-execute:C++)
@@ -1720,6 +1776,9 @@ Covers C, c and C++ blocks since they all go through
               (message "rebind org-babel-execute:C++")
               (fset 'org-babel-execute:C++
                     'my/org-babel-execute:C++-wrapper))))
+(with-eval-after-load 'ob-C
+  (dolist (arg '(bin compile-only))
+    (add-to-list 'org-babel-header-args:C++ (cons arg :any))))
 
 ;; rust
 
