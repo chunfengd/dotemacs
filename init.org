@@ -1777,6 +1777,22 @@ Set =VISIBILITY= property to =folded=, =children=, =content= or =all=.
       (cons '(:results . "output replace")
             (assq-delete-all :results org-babel-default-header-args)))
 #+end_src
+
+#+begin_src emacs-lisp
+(defun my/org-babel-remove-results-subtree ()
+  "Remove results of all source blocks and calls in the current subtree."
+  (interactive)
+  (save-excursion
+    (org-with-wide-buffer
+     (org-back-to-heading t)
+     (save-restriction
+       (org-narrow-to-subtree)
+       (org-babel-map-executables nil
+         (if (memq (org-element-type (org-element-context))
+                   '(inline-src-block inline-babel-call))
+             (org-babel-remove-inline-result)
+           (org-babel-remove-result)))))))
+#+end_src
 * org-gtd
 ** add agenda files into =~/.emacs.d/init.el=
 #+BEGIN_SRC emacs-lisp :tangle no

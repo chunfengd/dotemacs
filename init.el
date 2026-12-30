@@ -1310,6 +1310,20 @@ in source blocks are skipped."
       (cons '(:results . "output replace")
             (assq-delete-all :results org-babel-default-header-args)))
 
+(defun my/org-babel-remove-results-subtree ()
+  "Remove results of all source blocks and calls in the current subtree."
+  (interactive)
+  (save-excursion
+    (org-with-wide-buffer
+     (org-back-to-heading t)
+     (save-restriction
+       (org-narrow-to-subtree)
+       (org-babel-map-executables nil
+         (if (memq (org-element-type (org-element-context))
+                   '(inline-src-block inline-babel-call))
+             (org-babel-remove-inline-result)
+           (org-babel-remove-result)))))))
+
 ;; agenda-hook
 
 (defun my/org-agenda-mode-hook-func ()
